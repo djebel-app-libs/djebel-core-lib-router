@@ -6,8 +6,10 @@ param's value; the consumer does.
 
 Class: `Dj_App_Core_Lib_Router` · lib id: `djebel-core-lib-router` · min PHP: 5.6
 
-Dependencies: `Dj_App_String_Util` (the project-standard trim) and `Dj_App_Result` —
-the unit tests load those two files plus `lib.php`, no web request and no bootstrap.
+Dependencies: `Dj_App_String_Util` (the project-standard trim), `Dj_App_Result`, and
+`Dj_App_Exception` (base of this lib's exception); `Dj_App_Request` is touched ONLY
+when `match()` is called with no path (the smart default) — tests that pass explicit
+paths need no web request.
 
 ## Install
 
@@ -35,7 +37,8 @@ $router_obj->add('/api/releases/{channel}', 'releases');
 $router_obj->add('/dl/{name}/latest/{os}/{channel}', 'resolve');
 $router_obj->add('/dl/{version}/{file}', 'download');
 
-$match_res = $router_obj->match($web_path);
+// No arg = the current request's path; pass an explicit path to override.
+$match_res = $router_obj->match();
 
 if ($match_res->isError()) {
     return; // not ours — a 404, not an exceptional condition
@@ -49,13 +52,18 @@ if ($match_res->isError()) {
 
 ### `add($pattern, $route)`
 
-Registers one pattern. A `{param}` placeholder spans a WHOLE segment; everything else
-is a literal segment matched exactly. Re-adding a pattern replaces it. Leading/trailing
-slashes never distinguish routes.
+Registers one pattern. A `{param}` placeholder spans a WHOLE segment (name: word
+chars + hyphen, e.g. `{app-version}`); everything else is a literal segment matched
+exactly. Re-adding a pattern replaces it. Leading/trailing slashes never distinguish
+routes. An invalid definition is a programming error — it THROWS
+`Dj_App_Core_Lib_Router_Exception` (nothing registers): empty/non-scalar args, an
+empty segment (`//`), a malformed placeholder, or a duplicate `{param}` name.
 
-### `match($web_path)`
+### `match($web_path = null)`
 
-Takes a plain string (unit-testable without a web request). Answers a `Dj_App_Result` —
+Takes a plain string (unit-testable without a web request); omit the arg and it
+derives the current request's path via `Dj_App_Request::getRelWebPath()` — only an
+OMITTED arg falls back (`''` and `'/'` are real root paths). Answers a `Dj_App_Result` —
 `route`, `pattern`, `params` on success; an **error Result** (`isError()`) when nothing
 matches.
 
@@ -78,7 +86,7 @@ Drops every registered route (test isolation).
 hand-list nothing.
 
 ```bash
-./vendor/bin/phpunit --bootstrap tests/bootstrap.php tests/RouterTest.php
+./vendor/bin/phpunit --bootstrap tests/bootstrap.php tests/Dj_App_Core_Lib_Router_Test.php
 ```
 
 ## Overriding

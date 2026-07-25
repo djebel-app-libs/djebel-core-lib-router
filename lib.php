@@ -7,9 +7,11 @@ description: Maps a request path against static and {param} route patterns — a
 min_php_ver: 5.6
 */
 
-// Not a plugin — it registers no hooks. It depends only on Dj_App_String_Util (the
-// project-standard trim) and Dj_App_Result, so its unit tests load those two files plus
-// this one — no web request and no bootstrap needed.
+// Not a plugin — it registers no hooks. Deps: Dj_App_String_Util (the project-standard
+// trim), Dj_App_Result, and Dj_App_Exception (base of this lib's exception);
+// Dj_App_Request is touched ONLY when match() is called with no path — the smart
+// default resolves the current request's path lazily, so headless unit tests that
+// pass explicit paths never need a web request.
 // A pre-defined / custom implementation wins: if the class already exists, don't redeclare.
 if (class_exists('Dj_App_Core_Lib_Router')) {
     return;
@@ -29,17 +31,31 @@ class Dj_App_Core_Lib_Router
     private $routes_by_count = [];
 
     /**
-     * Registers one route pattern. A `{param}` placeholder spans a WHOLE segment;
-     * everything else is a literal segment matched exactly.
+     * Registers one route pattern. A `{param}` placeholder spans a WHOLE segment
+     * (name: word chars + hyphen, e.g. `{app-version}`); everything else is a
+     * literal segment matched exactly.
      *   $router_obj->add('/releases/{channel}', 'releases');
+     * An invalid definition is a programming error — it THROWS (nothing registers):
+     * empty/non-scalar args, an empty segment ('//'), a malformed placeholder, or
+     * a duplicate {param} name.
      * @param string $pattern e.g. '/{name}/latest/{os}/{channel}'
      * @param string $route Consumer's route id, handed back by match().
-     * @return bool
+     * @return bool true — invalid definitions throw instead of half-registering.
+     * @throws Dj_App_Core_Lib_Router_Exception
      */
     public function add($pattern, $route)
     {
-        if (empty($pattern) || empty($route) || !is_scalar($pattern)) {
-            return false;
+        if (empty($pattern) || !is_scalar($pattern)) {
+            throw new Dj_App_Core_Lib_Router_Exception('Empty or non-scalar route pattern', [
+                'pattern' => $pattern,
+            ]);
+        }
+
+        if (empty($route) || !is_scalar($route)) {
+            throw new Dj_App_Core_Lib_Router_Exception('Empty or non-scalar route id', [
+                'pattern' => $pattern,
+                'route' => $route,
+            ]);
         }
 
         // Leading/trailing slashes never distinguish routes — '/releases/stable/' and
@@ -49,14 +65,44 @@ class Dj_App_Core_Lib_Router
         $segments = $pattern == '' ? [] : explode('/', $pattern);
         $segment_count = count($segments);
         $parsed_segments = [];
+        $seen_params = [];
         $literal_count = 0;
         $literal_bitmask = 0;
 
         foreach ($segments as $idx => $segment) {
+            // An empty segment ('//') defines a route no request path can reach —
+            // reject the dead route.
+            if ($segment == '') {
+                throw new Dj_App_Core_Lib_Router_Exception('Route pattern contains an empty segment', [
+                    'pattern' => $pattern,
+                ]);
+            }
+
             // First-char gate skips the regex for literal segments (the common case).
-            // `{word}` spanning the whole segment is a placeholder.
-            if ($segment != '' && $segment[0] == '{' && preg_match('/^\{(\w+)\}$/', $segment, $matches)) {
-                $parsed_segments[] = [ 'param' => $matches[1], ];
+            // A leading '{' signals placeholder INTENT — a name that doesn't parse is
+            // a typo, never a literal.
+            if ($segment[0] == '{') {
+                // `{name}` spanning the whole segment; name = word chars + hyphen.
+                if (!preg_match('/^\{([\w\-]+)\}$/', $segment, $matches)) {
+                    throw new Dj_App_Core_Lib_Router_Exception('Malformed {param} placeholder in route pattern', [
+                        'pattern' => $pattern,
+                        'segment' => $segment,
+                    ]);
+                }
+
+                $param_name = $matches[1];
+
+                // A duplicate name would collapse both segments into ONE extracted
+                // param (last wins) — a misleading definition.
+                if (isset($seen_params[$param_name])) {
+                    throw new Dj_App_Core_Lib_Router_Exception('Duplicate {param} name in route pattern', [
+                        'pattern' => $pattern,
+                        'param' => $param_name,
+                    ]);
+                }
+
+                $seen_params[$param_name] = 1;
+                $parsed_segments[] = [ 'param' => $param_name, ];
                 continue;
             }
 
@@ -101,12 +147,19 @@ class Dj_App_Core_Lib_Router
      * matching route wins — insertion order never decides. A trailing slash hits
      * the same route. Params are extracted, never validated — that is the consumer's
      * job. No match answers an error Result (a 404, not an exceptional condition).
-     * @param string $web_path e.g. '/api/releases/stable'
+     * @param string|null $web_path e.g. '/api/releases/stable'; null (default) = the current request's path.
      * @return Dj_App_Result route, pattern, params on success
      */
-    public function match($web_path)
+    public function match($web_path = null)
     {
         $res_obj = new Dj_App_Result();
+
+        // NOTE: is_null, not empty() — '' and '/' are real root paths a caller may
+        // pass explicitly; only an OMITTED arg falls back to the current request.
+        if (is_null($web_path)) {
+            $req_obj = Dj_App_Request::getInstance();
+            $web_path = $req_obj->getRelWebPath();
+        }
 
         if (!is_scalar($web_path)) {
             return $res_obj;
@@ -139,6 +192,13 @@ class Dj_App_Core_Lib_Router
             return $res_obj;
         }
 
+        // No route can match a path with an empty segment ('//'): literals are
+        // never empty and a {param} spans exactly one NON-empty segment. One scan
+        // here keeps the per-route walk compare-only.
+        if (in_array('', $path_segments)) {
+            return $res_obj;
+        }
+
         // Sorted most-specific-first, so the FIRST hit IS the winner.
         foreach ($this->routes_by_count[$path_segment_count] as $route_def) {
             $params = [];
@@ -146,12 +206,6 @@ class Dj_App_Core_Lib_Router
 
             foreach ($route_def['segments'] as $idx => $segment) {
                 $value = $path_segments[$idx];
-
-                // An empty segment ('//' in the path) matches nothing.
-                if ($value === '') {
-                    $is_match = false;
-                    break;
-                }
 
                 if (isset($segment['literal'])) {
                     // Strict compare: literal '0' must not match segment '00'
@@ -223,3 +277,5 @@ class Dj_App_Core_Lib_Router
         return $instance;
     }
 }
+
+class Dj_App_Core_Lib_Router_Exception extends Dj_App_Exception {}

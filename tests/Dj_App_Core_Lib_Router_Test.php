@@ -7,7 +7,7 @@
 
 use PHPUnit\Framework\TestCase;
 
-class RouterTest extends TestCase
+class Dj_App_Core_Lib_Router_Test extends TestCase
 {
     private $router_obj;
 
@@ -213,5 +213,54 @@ class RouterTest extends TestCase
         $match_res = $this->router_obj->match('/api/releases/stable');
 
         $this->assertTrue($match_res->isError());
+    }
+
+    public function testAddThrowsOnEmptySegmentInPattern()
+    {
+        // A '//' pattern defines a route no request path can reach.
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->add('/a//b', 'dead_literal');
+    }
+
+    public function testAddThrowsOnDuplicateParamNames()
+    {
+        // Params would collapse to the LAST segment's value — misleading definition.
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->add('/dl/{version}/{version}', 'dupe');
+    }
+
+    public function testAddThrowsOnMalformedPlaceholder()
+    {
+        // A leading '{' signals placeholder intent — a name that doesn't parse is
+        // a typo, never a literal.
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->add('/api/{app version}/info', 'info');
+    }
+
+    public function testHyphenatedParamNameMatches()
+    {
+        $this->router_obj->add('/api/{app-version}/info', 'info');
+        $match_res = $this->router_obj->match('/api/1.2.0/info');
+
+        $this->assertTrue($match_res->isSuccess());
+        $this->assertSame([ 'app-version' => '1.2.0', ], $match_res->params);
+    }
+
+    public function testMatchDefaultsToCurrentRequestPath()
+    {
+        // Headless test env: the current request path resolves to '/'.
+        $this->router_obj->add('/', 'home');
+        $match_res = $this->router_obj->match();
+
+        $this->assertTrue($match_res->isSuccess());
+        $this->assertSame('home', $match_res->route);
+    }
+
+    public function testAddThrowsOnNonScalarRoute()
+    {
+        $bad_route = [ 'not', 'scalar', ];
+
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->add('/api/releases/{channel}', $bad_route);
     }
 }
