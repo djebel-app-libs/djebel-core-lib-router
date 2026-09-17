@@ -7,11 +7,11 @@ description: Maps a request path against static and {param} route patterns — a
 min_php_ver: 5.6
 */
 
-// Not a plugin — it registers no hooks. Deps: Dj_App_String_Util (the project-standard
-// trim), Dj_App_Result, and Dj_App_Exception (base of this lib's exception);
-// Dj_App_Request is touched ONLY when match() is called with no path — the smart
-// default resolves the current request's path lazily, so headless unit tests that
-// pass explicit paths never need a web request.
+// Not a plugin: it registers nothing and is called, never triggered. Deps:
+// Dj_App_String_Util, Dj_App_Result, Dj_App_Exception (base of this lib's exception) and
+// Dj_App_Hooks, which only dispatch() reaches; Dj_App_Request is touched ONLY when match()
+// is called with no path — the smart default resolves the current request's path lazily,
+// so headless unit tests that pass explicit paths never need a web request.
 // A pre-defined / custom implementation wins: if the class already exists, don't redeclare.
 if (class_exists('Dj_App_Core_Lib_Router')) {
     return;
@@ -19,6 +19,12 @@ if (class_exists('Dj_App_Core_Lib_Router')) {
 
 class Dj_App_Core_Lib_Router
 {
+    // The route table dispatch() is about to match against: [pattern => route id].
+    const FILTER_ROUTES = 'app.core.router.routes';
+
+    // The Dj_App_Result dispatch() arrived at, whether or not anything matched.
+    const FILTER_MATCH = 'app.core.router.match';
+
     // All-literal (static) patterns, keyed by normalized pattern — resolved with ONE
     // exact-match lookup. A static pattern is the maximum specificity for its length,
     // so checking it first can never shadow a more specific route.
@@ -230,6 +236,94 @@ class Dj_App_Core_Lib_Router
 
             return $res_obj;
         }
+
+        return $res_obj;
+    }
+
+    /**
+     * Collects the routes, matches a path against them and runs the one that won. A filter
+     * runs on each side of the match, so both the table and the decision are open.
+     *
+     *   $res_obj = $router_obj->dispatch([ 'routes' => [ '/dl/{name}' => [$obj, 'serve'], ], ]);
+     *
+     * A route's key is its pattern and its value is what handles it, called with the
+     * matched params. A handler answering with a Dj_App_Result IS the answer; anything
+     * else rides back on the match under `output`, so one that renders or returns nothing
+     * still leaves a usable Result behind.
+     *
+     * add() and match() remain the direct way in, for a caller that wants the decision
+     * without the running.
+     * @param array $inp_params routes ([pattern => callable]), web_path (omitted or null =
+     *        the current request's path, as match())
+     * @return Dj_App_Result the handler's, or the match — an error Result when nothing matched
+     * @throws Dj_App_Core_Lib_Router_Exception when a route is given something uncallable
+     */
+    public function dispatch($inp_params = [])
+    {
+        $routes = empty($inp_params['routes']) ? [] : $inp_params['routes'];
+
+        // isset, not empty: '' and '/' are real root paths a caller may pass, and only an
+        // absent web_path means "whatever this request is".
+        $web_path = isset($inp_params['web_path']) ? $inp_params['web_path'] : null;
+
+        $ctx = [ 'web_path' => $web_path, ];
+
+        // The table as it stands before any of it is matched.
+        $routes = Dj_App_Hooks::applyFilter(self::FILTER_ROUTES, $routes, $ctx);
+
+        // The pattern IS the id: it is unique by construction, so nothing has to invent a
+        // second name for the same route or keep the two in step.
+        foreach ($routes as $pattern => $handler) {
+            // Checked as routes are taken in, not when one is run: a route that cannot
+            // work is then refused while it is being declared, rather than on the request
+            // that first needed it. A closure does not pass, so no route ends up held by
+            // something that cannot be named again to remove it.
+            $check_ctx = [
+                'hook_name' => $pattern,
+                'callback' => $handler,
+            ];
+
+            $check_res_obj = Dj_App_Hooks::checkAllowed($check_ctx);
+
+            if ($check_res_obj->isError()) {
+                throw new Dj_App_Core_Lib_Router_Exception($check_res_obj->msg(), [
+                    'pattern' => $pattern,
+                ]);
+            }
+
+            $this->add($pattern, $pattern);
+        }
+
+        $res_obj = $this->match($web_path);
+
+        // The decision once it is made — a hit, or the error Result for a path that
+        // matched nothing.
+        $ctx['routes'] = $routes;
+        $res_obj = Dj_App_Hooks::applyFilter(self::FILTER_MATCH, $res_obj, $ctx);
+
+        if ($res_obj->isError()) {
+            return $res_obj;
+        }
+
+        $route = $res_obj->route;
+
+        // Every registered route has a handler, so a winner without one came from the
+        // filter above — a listener claiming a path it means to answer itself. Its Result
+        // is the answer and there is nothing here to run.
+        if (empty($routes[$route])) {
+            return $res_obj;
+        }
+
+        // Called straight off the variable: nothing is allocated to make the call, and
+        // every callable shape already works this way.
+        $handler = $routes[$route];
+        $handler_res = $handler($res_obj->params);
+
+        if ($handler_res instanceof Dj_App_Result) {
+            return $handler_res;
+        }
+
+        $res_obj->output = $handler_res;
 
         return $res_obj;
     }

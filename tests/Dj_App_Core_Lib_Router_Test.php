@@ -263,4 +263,187 @@ class Dj_App_Core_Lib_Router_Test extends TestCase
         $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
         $this->router_obj->add('/api/releases/{channel}', $bad_route);
     }
+
+    public function testDispatchMatchesAndRunsTheHandlerWithItsParams()
+    {
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}/latest' => ['Dj_App_Core_Lib_Router_Test', 'handleWithResult'], ],
+            'web_path' => '/dl/oterm/latest',
+        ];
+
+        $res_obj = $this->router_obj->dispatch($dispatch_params);
+
+        $this->assertTrue($res_obj->isSuccess());
+        $this->assertSame('oterm', $res_obj->handled_name, 'the handler ran and saw the matched params');
+    }
+
+    /**
+     * A handler that renders or answers with something that is not a Result still leaves a
+     * usable match behind, so one contract serves both kinds.
+     */
+    public function testDispatchCarriesBackWhatANonResultHandlerAnswered()
+    {
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}' => ['Dj_App_Core_Lib_Router_Test', 'handleWithString'], ],
+            'web_path' => '/dl/oterm',
+        ];
+
+        $res_obj = $this->router_obj->dispatch($dispatch_params);
+
+        $this->assertTrue($res_obj->isSuccess());
+        $this->assertSame('/dl/{name}', $res_obj->route);
+        $this->assertSame('served oterm', $res_obj->output);
+    }
+
+    /**
+     * A route that matched but cannot be run is a wiring mistake, not a 404.
+     */
+    public function testDispatchRefusesARouteWhoseHandlerCannotBeCalled()
+    {
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}' => 'not_a_callable', ],
+            'web_path' => '/dl/oterm',
+        ];
+
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->dispatch($dispatch_params);
+    }
+
+    /**
+     * Handlers are held to the rules a hook callback is, so the one shape that cannot be
+     * unregistered later never becomes a route in the first place.
+     */
+    public function testDispatchRefusesAClosureHandler()
+    {
+        $closure_handler = function ($params) {
+            return $params;
+        };
+
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}' => $closure_handler, ],
+            'web_path' => '/dl/oterm',
+        ];
+
+        $this->expectException(Dj_App_Core_Lib_Router_Exception::class);
+        $this->router_obj->dispatch($dispatch_params);
+    }
+
+    /**
+     * A path nothing claims is a 404, not an exceptional condition, so it comes back as an
+     * error Result exactly as match() would give it.
+     */
+    public function testDispatchAnswersAnErrorWhenNothingMatches()
+    {
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}' => ['Dj_App_Core_Lib_Router_Test', 'handleWithString'], ],
+            'web_path' => '/nothing/here/at/all',
+        ];
+
+        $match_res = $this->router_obj->dispatch($dispatch_params);
+
+        $this->assertTrue($match_res->isError());
+    }
+
+    /**
+     * The table is open before it is matched, so a route that was never in the caller's
+     * own list can still win.
+     */
+    public function testDispatchLetsTheRoutesFilterAddARoute()
+    {
+        Dj_App_Hooks::addFilter(Dj_App_Core_Lib_Router::FILTER_ROUTES, ['Dj_App_Core_Lib_Router_Test', 'filterAddRoute']);
+
+        $dispatch_params = [
+            'routes' => [],
+            'web_path' => '/added/by/filter',
+        ];
+
+        $match_res = $this->router_obj->dispatch($dispatch_params);
+
+        $filter_removed = Dj_App_Hooks::removeFilter(Dj_App_Core_Lib_Router::FILTER_ROUTES, ['Dj_App_Core_Lib_Router_Test', 'filterAddRoute']);
+        $this->assertNotEmpty($filter_removed, 'the routes filter was not removed');
+
+        $this->assertTrue($match_res->isSuccess());
+        $this->assertSame('/added/by/filter', $match_res->route, 'a route is known by its pattern');
+        $this->assertSame('served ', $match_res->output, 'the added route ran too, not just matched');
+    }
+
+    /**
+     * The decision is open once it is made, so a path that matched nothing can still be
+     * answered rather than refused.
+     */
+    public function testDispatchLetsTheMatchFilterAnswerAnUnmatchedPath()
+    {
+        Dj_App_Hooks::addFilter(Dj_App_Core_Lib_Router::FILTER_MATCH, ['Dj_App_Core_Lib_Router_Test', 'filterClaimMatch']);
+
+        $dispatch_params = [
+            'routes' => [ '/dl/{name}' => ['Dj_App_Core_Lib_Router_Test', 'handleWithString'], ],
+            'web_path' => '/claimed/by/filter',
+        ];
+
+        $match_res = $this->router_obj->dispatch($dispatch_params);
+
+        $filter_removed = Dj_App_Hooks::removeFilter(Dj_App_Core_Lib_Router::FILTER_MATCH, ['Dj_App_Core_Lib_Router_Test', 'filterClaimMatch']);
+        $this->assertNotEmpty($filter_removed, 'the match filter was not removed');
+
+        $this->assertTrue($match_res->isSuccess());
+        $this->assertSame('claimed', $match_res->route);
+    }
+
+    /**
+     * Adds a route the caller never listed.
+     * @param array $routes
+     * @param array $ctx
+     * @return array
+     */
+    public static function filterAddRoute($routes, $ctx = [])
+    {
+        $routes['/added/by/filter'] = ['Dj_App_Core_Lib_Router_Test', 'handleWithString'];
+
+        return $routes;
+    }
+
+    /**
+     * Answers with a Result, carrying back what it was handed so the test can see the
+     * handler ran with the matched params.
+     * @param array $params
+     * @return Dj_App_Result
+     */
+    public static function handleWithResult($params = [])
+    {
+        $res_obj = new Dj_App_Result();
+        $res_obj->handled_name = empty($params['name']) ? '' : $params['name'];
+        $res_obj->status(true);
+
+        return $res_obj;
+    }
+
+    /**
+     * Answers with something that is not a Result, the way a handler that renders would.
+     * @param array $params
+     * @return string
+     */
+    public static function handleWithString($params = [])
+    {
+        $name = empty($params['name']) ? '' : $params['name'];
+        $served = 'served ' . $name;
+
+        return $served;
+    }
+
+    /**
+     * Turns a miss into a hit.
+     * @param Dj_App_Result $match_res
+     * @param array $ctx
+     * @return Dj_App_Result
+     */
+    public static function filterClaimMatch($match_res, $ctx = [])
+    {
+        if ($match_res->isError()) {
+            $match_res->route = 'claimed';
+            $match_res->params = [];
+            $match_res->status(true);
+        }
+
+        return $match_res;
+    }
 }
