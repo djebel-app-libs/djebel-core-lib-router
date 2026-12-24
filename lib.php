@@ -1,10 +1,10 @@
 <?php
 /*
-lib_id: djebel-core-lib-router
-lib_name: Djebel Core Router
-version: 1.0.0
-description: Maps a request path against static and {param} route patterns — a plugin declares routes instead of hand-parsing segments. Extraction only: the consumer validates every param.
-min_php_ver: 5.6
+dj_lib_id: djebel-core-lib-router
+dj_lib_name: Djebel Core Router
+dj_version: 1.0.0
+dj_description: Maps a request path against static and {param} route patterns — a plugin declares routes instead of hand-parsing segments. Extraction only: the consumer validates every param.
+dj_min_php_ver: 5.6
 */
 
 // Not a plugin: it registers nothing and is called, never triggered. Deps:
